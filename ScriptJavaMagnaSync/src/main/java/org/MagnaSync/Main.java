@@ -1,6 +1,13 @@
 package org.MagnaSync;
 
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import java.sql.PreparedStatement;
+import java.sql.Statement;
+import java.util.Objects;
 import oshi.hardware.NetworkIF;
 import oshi.spi.SystemInfoFactory;
 import oshi.spi.SystemInfoProvider;
@@ -31,23 +38,29 @@ public class Main {
         int equipamentoId = esperarEquipamento(connection, placas);
         System.out.println("Equipamento encontrado: id " + equipamentoId);
 
-//        Cada medida de rede é um componente; o parametro fica sem métrica (NULL)
+//        Cada medida de rede é um componente; os parâmetros já devem estar cadastrados
         int componenteDownload = buscarComponente(connection, "Rede - Download");
         int componenteUpload = buscarComponente(connection, "Rede - Upload");
         int componenteLatencia = buscarComponente(connection, "Rede - Latência");
         int componenteDownloadPercent = buscarComponente(connection, "Rede - Download (%)");
         int componenteUploadPercent = buscarComponente(connection, "Rede - Upload (%)");
 
-//        Largura de banda (capacidade do link em Mb/s) fica guardada na métrica do parâmetro
+//        Largura de banda (capacidade do link em Mb/s) detectada localmente, sem alterar o banco
         Integer larguraBanda = larguraBandaMbps(placas);
         System.out.println("Largura de banda: " + (larguraBanda == null ? "não identificada" : larguraBanda + " Mb/s"));
 
-        int parametroDownload = garantirParametro(connection, equipamentoId, componenteDownload, larguraBanda);
-        int parametroUpload = garantirParametro(connection, equipamentoId, componenteUpload, larguraBanda);
-        int parametroLatencia = garantirParametro(connection, equipamentoId, componenteLatencia, null);
+        int parametroDownload = buscarParametro(connection, equipamentoId, componenteDownload);
+        int parametroUpload = buscarParametro(connection, equipamentoId, componenteUpload);
+        int parametroLatencia = buscarParametro(connection, equipamentoId, componenteLatencia);
 
-        int parametroDownloadPercent = garantirParametro(connection, equipamentoId, componenteDownloadPercent, larguraBanda);
-        int parametroUploadPercent = garantirParametro(connection, equipamentoId, componenteUploadPercent, larguraBanda);
+        int parametroDownloadPercent = buscarParametro(connection, equipamentoId, componenteDownloadPercent);
+        int parametroUploadPercent = buscarParametro(connection, equipamentoId, componenteUploadPercent);
+
+        int categoriaAtencao = buscarCategoria(connection, "Atenção");
+        int categoriaCritico = buscarCategoria(connection, "Crítico");
+        TransactionTemplate transacao = new TransactionTemplate(
+                new DataSourceTransactionManager(Objects.requireNonNull(connection.getDataSource())));
+        int estadoAnterior = 0;
 
         long recebidoAntes = totalRecebido(placas);
         long enviadoAntes = totalEnviado(placas);
@@ -58,11 +71,12 @@ public class Main {
             long recebidoAgora = totalRecebido(placas);
             long enviadoAgora = totalEnviado(placas);
 
-            double downloadMbps = ((recebidoAgora - recebidoAntes) * 8.0) / 1_000_000.0;
-            double uploadMbps = ((enviadoAgora - enviadoAntes) * 8.0) / 1_000_000.0;
+            double downloadMbps = ((recebidoAgora - recebidoAntes) * 8.0) / 1_000_000.0 / 60.0;
+            double uploadMbps = ((enviadoAgora - enviadoAntes) * 8.0) / 1_000_000.0 / 60.0;
 
-            double downloadPercent = (downloadMbps / larguraBanda) * 100;
-            double uploadPercent = (uploadMbps / larguraBanda) * 100;
+            boolean bandaValida = larguraBanda != null && larguraBanda > 0;
+            double downloadPercent = bandaValida ? (downloadMbps / larguraBanda) * 100 : 0;
+            double uploadPercent = bandaValida ? (uploadMbps / larguraBanda) * 100 : 0;
 
             double latenciaMs = obterLatencia("8.8.8.8");
 
@@ -76,10 +90,26 @@ public class Main {
 //          inserindo no banco
             inserirLeitura(connection, equipamentoId, componenteDownload, parametroDownload, downloadMbps);
             inserirLeitura(connection, equipamentoId, componenteUpload, parametroUpload, uploadMbps);
-            inserirLeitura(connection, equipamentoId, componenteLatencia, parametroLatencia, latenciaMs);
-            inserirLeitura(connection, equipamentoId, componenteDownloadPercent, parametroDownloadPercent, downloadPercent);
-            inserirLeitura(connection, equipamentoId, componenteUploadPercent, parametroUploadPercent, uploadPercent);
-
+            if (latenciaMs >= 0 && Double.isFinite(latenciaMs)) {
+                int estadoAtual = latenciaMs > 90 ? 2 : latenciaMs > 30 ? 1 : 0;
+                // Registra apenas entrada em Atenção ou escalada para Crítico.
+                int categoria = estadoAtual > estadoAnterior
+                        ? (estadoAtual == 2 ? categoriaCritico : categoriaAtencao) : 0;
+                transacao.executeWithoutResult(status -> {
+                    int leituraId = inserirLeitura(connection, equipamentoId,
+                            componenteLatencia, parametroLatencia, latenciaMs);
+                    if (categoria != 0) {
+                        inserirAlerta(connection, leituraId, categoria);
+                    }
+                });
+                estadoAnterior = estadoAtual;
+            } else {
+                System.out.println("Latência indisponível: falha na medição.");
+            }
+            if (bandaValida) {
+                inserirLeitura(connection, equipamentoId, componenteDownloadPercent, parametroDownloadPercent, downloadPercent);
+                inserirLeitura(connection, equipamentoId, componenteUploadPercent, parametroUploadPercent, uploadPercent);
+            }
 
             recebidoAntes = recebidoAgora;
             enviadoAntes = enviadoAgora;
@@ -116,20 +146,20 @@ public class Main {
         return ids.get(0);
     }
 
-    private static int garantirParametro(JdbcTemplate connection, int equipamentoId, int componenteId, Integer metrica) {
+    private static int buscarParametro(JdbcTemplate connection, int equipamentoId, int componenteId) {
         List<Integer> ids = connection.queryForList(
-                "SELECT id FROM parametro WHERE fkEquipamento = ? AND fkComponente = ? LIMIT 1",
+                "SELECT id FROM parametro WHERE fkEquipamento = ? AND fkComponente = ?",
                 Integer.class, equipamentoId, componenteId);
-        if (!ids.isEmpty()) {
-//            Atualiza a métrica caso a capacidade do link tenha mudado (ex.: trocou de cabo/placa)
-            connection.update("UPDATE parametro SET metrica = ? WHERE id = ?", metrica, ids.get(0));
-            return ids.get(0);
+        if (ids.size() != 1) {
+            throw new IllegalStateException("Esperado exatamente um parâmetro cadastrado para equipamento "
+                    + equipamentoId + " e componente " + componenteId + "; encontrados: " + ids.size());
         }
-        Integer novoId = connection.queryForObject("SELECT COALESCE(MAX(id), 0) + 1 FROM parametro", Integer.class);
-        connection.update(
-                "INSERT INTO parametro (id, fkEquipamento, fkComponente, metrica) VALUES (?, ?, ?, ?)",
-                novoId, equipamentoId, componenteId, metrica);
-        return novoId;
+        return ids.get(0);
+    }
+
+    private static int buscarCategoria(JdbcTemplate connection, String classificacao) {
+        return Objects.requireNonNull(connection.queryForObject(
+                "SELECT id FROM categoria_alerta WHERE classificacao = ?", Integer.class, classificacao));
     }
 
     private static Integer larguraBandaMbps(List<NetworkIF> placas) {
@@ -145,16 +175,26 @@ public class Main {
         return melhor == null ? null : (int) (melhor.getSpeed() / 1_000_000);
     }
 
-    private static void inserirLeitura(JdbcTemplate connection, int equipamentoId, int componenteId, int parametroId, double valor) {
-        connection.update(
-                "INSERT INTO leitura (fkEquipamento, fkComponente, fkMetrica, valor, data_hora) VALUES (?, ?, ?, ?, NOW())",
-                equipamentoId, componenteId, parametroId, valor);
+    private static int inserirLeitura(JdbcTemplate connection, int equipamentoId, int componenteId, int parametroId, double valor) {
+        KeyHolder chave = new GeneratedKeyHolder();
+        connection.update(con -> {
+            PreparedStatement ps = con.prepareStatement(
+                    "INSERT INTO leitura (fkEquipamento, fkComponente, fkMetrica, valor, data_hora) VALUES (?, ?, ?, ?, NOW())",
+                    Statement.RETURN_GENERATED_KEYS);
+            ps.setInt(1, equipamentoId);
+            ps.setInt(2, componenteId);
+            ps.setInt(3, parametroId);
+            ps.setDouble(4, valor);
+            return ps;
+        }, chave);
+        return Objects.requireNonNull(chave.getKey()).intValue();
     }
 
     private static void inserirAlerta(JdbcTemplate connection, int leituraId, int categoriaAlertaId) {
         connection.update(
-                "INSERT INTO alerta (data_hora, leitura_id, categoria_alerta_id, ) VALUES (NOW(), ?, ?)",
-                leituraId, categoriaAlertaId);
+                "INSERT INTO alerta (data_hora, leitura_id, categoria_alerta_id) "
+                        + "SELECT data_hora, id, ? FROM leitura WHERE id = ?",
+                categoriaAlertaId, leituraId);
     }
 
     private static double obterLatencia(String host) {
