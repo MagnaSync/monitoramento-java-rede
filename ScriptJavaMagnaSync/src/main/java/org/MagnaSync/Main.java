@@ -25,6 +25,7 @@ public class Main {
 
         SystemInfoProvider si = SystemInfoFactory.create();
         List<NetworkIF> placas = si.getHardware().getNetworkIFs();
+        System.out.println(placas);
 
 //        A máquina precisa estar cadastrada (pelo programa Python) para o Java saber o equipamento
         int equipamentoId = esperarEquipamento(connection, placas);
@@ -34,30 +35,51 @@ public class Main {
         int componenteDownload = buscarComponente(connection, "Rede - Download");
         int componenteUpload = buscarComponente(connection, "Rede - Upload");
         int componenteLatencia = buscarComponente(connection, "Rede - Latência");
+        int componenteDownloadPercent = buscarComponente(connection, "Rede - Download (%)");
+        int componenteUploadPercent = buscarComponente(connection, "Rede - Upload (%)");
 
-        int parametroDownload = garantirParametro(connection, equipamentoId, componenteDownload);
-        int parametroUpload = garantirParametro(connection, equipamentoId, componenteUpload);
-        int parametroLatencia = garantirParametro(connection, equipamentoId, componenteLatencia);
+//        Largura de banda (capacidade do link em Mb/s) fica guardada na métrica do parâmetro
+        Integer larguraBanda = larguraBandaMbps(placas);
+        System.out.println("Largura de banda: " + (larguraBanda == null ? "não identificada" : larguraBanda + " Mb/s"));
+
+        int parametroDownload = garantirParametro(connection, equipamentoId, componenteDownload, larguraBanda);
+        int parametroUpload = garantirParametro(connection, equipamentoId, componenteUpload, larguraBanda);
+        int parametroLatencia = garantirParametro(connection, equipamentoId, componenteLatencia, null);
+
+        int parametroDownloadPercent = garantirParametro(connection, equipamentoId, componenteDownloadPercent, larguraBanda);
+        int parametroUploadPercent = garantirParametro(connection, equipamentoId, componenteUploadPercent, larguraBanda);
 
         long recebidoAntes = totalRecebido(placas);
         long enviadoAntes = totalEnviado(placas);
 
         while (true) {
-            Thread.sleep(1000);
+            Thread.sleep(60000);
 
             long recebidoAgora = totalRecebido(placas);
             long enviadoAgora = totalEnviado(placas);
 
-            double downloadKB = (recebidoAgora - recebidoAntes) / 1024.0;
-            double uploadKB = (enviadoAgora - enviadoAntes) / 1024.0;
+            double downloadMbps = ((recebidoAgora - recebidoAntes) * 8.0) / 1_000_000.0;
+            double uploadMbps = ((enviadoAgora - enviadoAntes) * 8.0) / 1_000_000.0;
+
+            double downloadPercent = (downloadMbps / larguraBanda) * 100;
+            double uploadPercent = (uploadMbps / larguraBanda) * 100;
+
             double latenciaMs = obterLatencia("8.8.8.8");
 
-            System.out.printf("Download: %.1f KB/s | Upload: %.1f KB/s | Latência: %.1f ms%n", downloadKB, uploadKB, latenciaMs);
 
-//            inserindo no banco
-            inserirLeitura(connection, equipamentoId, componenteDownload, parametroDownload, downloadKB);
-            inserirLeitura(connection, equipamentoId, componenteUpload, parametroUpload, uploadKB);
+            System.out.printf("Download: %.1f Mb/s | Upload: %.1f Mb/s | Latência: %.1f ms%n", downloadMbps, uploadMbps, latenciaMs);
+            if (larguraBanda != null && larguraBanda > 0) {
+                System.out.printf("Uso do link: download %.1f%% | upload %.1f%% (de %d Mb/s)%n",
+                        downloadPercent, uploadPercent, larguraBanda);
+            }
+
+//          inserindo no banco
+            inserirLeitura(connection, equipamentoId, componenteDownload, parametroDownload, downloadMbps);
+            inserirLeitura(connection, equipamentoId, componenteUpload, parametroUpload, uploadMbps);
             inserirLeitura(connection, equipamentoId, componenteLatencia, parametroLatencia, latenciaMs);
+            inserirLeitura(connection, equipamentoId, componenteDownloadPercent, parametroDownloadPercent, downloadPercent);
+            inserirLeitura(connection, equipamentoId, componenteUploadPercent, parametroUploadPercent, uploadPercent);
+
 
             recebidoAntes = recebidoAgora;
             enviadoAntes = enviadoAgora;
@@ -94,24 +116,45 @@ public class Main {
         return ids.get(0);
     }
 
-    private static int garantirParametro(JdbcTemplate connection, int equipamentoId, int componenteId) {
+    private static int garantirParametro(JdbcTemplate connection, int equipamentoId, int componenteId, Integer metrica) {
         List<Integer> ids = connection.queryForList(
                 "SELECT id FROM parametro WHERE fkEquipamento = ? AND fkComponente = ? LIMIT 1",
                 Integer.class, equipamentoId, componenteId);
         if (!ids.isEmpty()) {
+//            Atualiza a métrica caso a capacidade do link tenha mudado (ex.: trocou de cabo/placa)
+            connection.update("UPDATE parametro SET metrica = ? WHERE id = ?", metrica, ids.get(0));
             return ids.get(0);
         }
         Integer novoId = connection.queryForObject("SELECT COALESCE(MAX(id), 0) + 1 FROM parametro", Integer.class);
         connection.update(
-                "INSERT INTO parametro (id, fkEquipamento, fkComponente, metrica) VALUES (?, ?, ?, NULL)",
-                novoId, equipamentoId, componenteId);
+                "INSERT INTO parametro (id, fkEquipamento, fkComponente, metrica) VALUES (?, ?, ?, ?)",
+                novoId, equipamentoId, componenteId, metrica);
         return novoId;
+    }
+
+    private static Integer larguraBandaMbps(List<NetworkIF> placas) {
+        NetworkIF melhor = null;
+        for (NetworkIF placa : placas) {
+            placa.updateAttributes();
+            if (placa.getSpeed() > 0
+                    && (melhor == null || placa.getBytesRecv() > melhor.getBytesRecv())) {
+                melhor = placa;
+            }
+        }
+//        getSpeed() vem em bits/s -> converte para Mb/s
+        return melhor == null ? null : (int) (melhor.getSpeed() / 1_000_000);
     }
 
     private static void inserirLeitura(JdbcTemplate connection, int equipamentoId, int componenteId, int parametroId, double valor) {
         connection.update(
                 "INSERT INTO leitura (fkEquipamento, fkComponente, fkMetrica, valor, data_hora) VALUES (?, ?, ?, ?, NOW())",
                 equipamentoId, componenteId, parametroId, valor);
+    }
+
+    private static void inserirAlerta(JdbcTemplate connection, int leituraId, int categoriaAlertaId) {
+        connection.update(
+                "INSERT INTO alerta (data_hora, leitura_id, categoria_alerta_id, ) VALUES (NOW(), ?, ?)",
+                leituraId, categoriaAlertaId);
     }
 
     private static double obterLatencia(String host) {

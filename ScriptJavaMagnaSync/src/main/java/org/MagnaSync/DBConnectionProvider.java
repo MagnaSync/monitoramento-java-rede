@@ -18,7 +18,7 @@ public DBConnectionProvider() {
     basicDataSource.setDriverClassName("com.mysql.cj.jdbc.Driver");
     basicDataSource.setUrl("jdbc:mysql://" + host + ":" + porta + "/" + banco + "?allowPublicKeyRetrieval=true");
     basicDataSource.setUsername(System.getenv().getOrDefault("DB_USER", "aluno2"));
-    basicDataSource.setPassword(System.getenv().getOrDefault("DB_PASSWORD", ""));
+    basicDataSource.setPassword(System.getenv().getOrDefault("DB_PASSWORD", "sptech"));
 
     this.dataSource = basicDataSource;
 }
