@@ -38,7 +38,9 @@ public class Main {
         int equipamentoId = esperarEquipamento(connection, placas);
         System.out.println("Equipamento encontrado: id " + equipamentoId);
 
-//        Cada medida de rede é um componente; os parâmetros já devem estar cadastrados
+        cadastrarParametrosRede(connection, equipamentoId);
+
+//        Cada medida de rede é um componente; os parâmetros são cadastrados se necessário
         int componenteDownload = buscarComponente(connection, "Rede - Download");
         int componenteUpload = buscarComponente(connection, "Rede - Upload");
         int componenteLatencia = buscarComponente(connection, "Rede - Latência");
@@ -144,6 +146,29 @@ public class Main {
             throw new IllegalStateException("Componente '" + tipo + "' não existe no banco. Rode o arquivo rede.sql.");
         }
         return ids.get(0);
+    }
+
+    private static void cadastrarParametrosRede(JdbcTemplate connection, int equipamentoId) {
+        int quantidade = connection.update("""
+                INSERT INTO parametro (id, fkEquipamento, fkComponente, metrica)
+                SELECT 1, ?, c.id, NULL
+                FROM componente c
+                JOIN tipoComponente tc ON tc.id = c.fkTipo
+                WHERE tc.tipo IN (
+                    'Rede - Download',
+                    'Rede - Upload',
+                    'Rede - Latência',
+                    'Rede - Download (%)',
+                    'Rede - Upload (%)'
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM parametro p
+                    WHERE p.fkEquipamento = ?
+                    AND p.fkComponente = c.id
+                )
+                """, equipamentoId, equipamentoId);
+        System.out.println("Parâmetros de rede cadastrados: " + quantidade
+                + " | Equipamento: " + equipamentoId);
     }
 
     private static int buscarParametro(JdbcTemplate connection, int equipamentoId, int componenteId) {
