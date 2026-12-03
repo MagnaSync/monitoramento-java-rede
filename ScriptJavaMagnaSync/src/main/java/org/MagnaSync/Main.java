@@ -17,11 +17,21 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.Locale;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class Main {
+
+    private static final String SLACK_WEBHOOK_URL = System.getenv("SLACK_WEBHOOK_URL");
+    private static final HttpClient SLACK_CLIENT = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5)).build();
 
     public static void main(String[] args) throws InterruptedException {
 
@@ -62,7 +72,9 @@ public class Main {
         int categoriaCritico = buscarCategoria(connection, "Crítico");
         TransactionTemplate transacao = new TransactionTemplate(
                 new DataSourceTransactionManager(Objects.requireNonNull(connection.getDataSource())));
-        int estadoAnterior = 0;
+        int estadoAnteriorLatencia = 0;
+        int estadoAnteriorDownload = 0;
+        int estadoAnteriorUpload = 0;
 
         long recebidoAntes = totalRecebido(placas);
         long enviadoAntes = totalEnviado(placas);
@@ -93,29 +105,104 @@ public class Main {
             inserirLeitura(connection, equipamentoId, componenteDownload, parametroDownload, downloadMbps);
             inserirLeitura(connection, equipamentoId, componenteUpload, parametroUpload, uploadMbps);
             if (latenciaMs >= 0 && Double.isFinite(latenciaMs)) {
-                int estadoAtual = latenciaMs > 90 ? 2 : latenciaMs > 30 ? 1 : 0;
-                // Registra apenas entrada em Atenção ou escalada para Crítico.
-                int categoria = estadoAtual > estadoAnterior
-                        ? (estadoAtual == 2 ? categoriaCritico : categoriaAtencao) : 0;
-                transacao.executeWithoutResult(status -> {
-                    int leituraId = inserirLeitura(connection, equipamentoId,
-                            componenteLatencia, parametroLatencia, latenciaMs);
-                    if (categoria != 0) {
-                        inserirAlerta(connection, leituraId, categoria);
-                    }
-                });
-                estadoAnterior = estadoAtual;
+                int estado = classificarLatencia(latenciaMs);
+                estadoAnteriorLatencia = monitorarAlerta(connection, transacao,
+                        equipamentoId, componenteLatencia, parametroLatencia, latenciaMs,
+                        estado, estadoAnteriorLatencia, categoriaAtencao, categoriaCritico,
+                        String.format(Locale.US, "⚠️ PACS %d | Rede - Latência em %.1f ms (limite %s)",
+                                equipamentoId, latenciaMs, classificarEstado(estado)));
             } else {
                 System.out.println("Latência indisponível: falha na medição.");
             }
             if (bandaValida) {
-                inserirLeitura(connection, equipamentoId, componenteDownloadPercent, parametroDownloadPercent, downloadPercent);
-                inserirLeitura(connection, equipamentoId, componenteUploadPercent, parametroUploadPercent, uploadPercent);
+                int estadoDownload = classificarUtilizacao(downloadPercent);
+                int estadoUpload = classificarUtilizacao(uploadPercent);
+                estadoAnteriorDownload = monitorarAlerta(connection, transacao,
+                        equipamentoId, componenteDownloadPercent, parametroDownloadPercent, downloadPercent,
+                        estadoDownload, estadoAnteriorDownload, categoriaAtencao, categoriaCritico,
+                        String.format(Locale.US, "⚠️ PACS %d | Rede - Download em %.1f%% (%.1f Mb/s) (limite %s)",
+                                equipamentoId, downloadPercent, downloadMbps, classificarEstado(estadoDownload)));
+                estadoAnteriorUpload = monitorarAlerta(connection, transacao,
+                        equipamentoId, componenteUploadPercent, parametroUploadPercent, uploadPercent,
+                        estadoUpload, estadoAnteriorUpload, categoriaAtencao, categoriaCritico,
+                        String.format(Locale.US, "⚠️ PACS %d | Rede - Upload em %.1f%% (%.1f Mb/s) (limite %s)",
+                                equipamentoId, uploadPercent, uploadMbps, classificarEstado(estadoUpload)));
             }
 
             recebidoAntes = recebidoAgora;
             enviadoAntes = enviadoAgora;
 
+        }
+    }
+
+    private static int classificarLatencia(double valor) {
+        return valor > 90 ? 2 : valor > 30 ? 1 : 0;
+    }
+
+    private static int classificarUtilizacao(double valor) {
+        return valor >= 90 ? 2 : valor >= 80 ? 1 : 0;
+    }
+
+    private static String classificarEstado(int estado) {
+        return switch (estado) {
+            case 1 -> "Atenção";
+            case 2 -> "Crítico";
+            default -> "Normal";
+        };
+    }
+
+    private static int monitorarAlerta(JdbcTemplate connection, TransactionTemplate transacao,
+                                       int equipamentoId, int componenteId, int parametroId, double valor,
+                                       int estadoAtual, int estadoAnterior, int categoriaAtencao, int categoriaCritico,
+                                       String mensagem) {
+        boolean novoAlerta = estadoAtual > estadoAnterior;
+        transacao.executeWithoutResult(status -> {
+            int leituraId = inserirLeitura(connection, equipamentoId, componenteId, parametroId, valor);
+            if (novoAlerta) {
+                inserirAlerta(connection, leituraId, estadoAtual == 2 ? categoriaCritico : categoriaAtencao);
+            }
+        });
+        // Enviar somente depois de confirmar a transação no MySQL.
+        if (novoAlerta) {
+            enviarSlack(mensagem);
+        }
+        return estadoAtual;
+    }
+
+    private static void enviarSlack(String mensagem) {
+        if (SLACK_WEBHOOK_URL == null || SLACK_WEBHOOK_URL.isBlank()) {
+            System.out.println("SLACK_WEBHOOK_URL não configurado.");
+            return;
+        }
+        try {
+            StringBuilder json = new StringBuilder("{\"text\":\"");
+            for (int i = 0; i < mensagem.length(); i++) {
+                char c = mensagem.charAt(i);
+                if (c == '"' || c == '\\') {
+                    json.append('\\').append(c);
+                } else if (c < 32) {
+                    json.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
+                } else {
+                    json.append(c);
+                }
+            }
+            json.append("\"}");
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(SLACK_WEBHOOK_URL))
+                    .header("Content-Type", "application/json; charset=UTF-8")
+                    .timeout(Duration.ofSeconds(5))
+                    .POST(HttpRequest.BodyPublishers.ofString(json.toString()))
+                    .build();
+            HttpResponse<String> response = SLACK_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 200 && "ok".equals(response.body().trim())) {
+                System.out.println("Alerta enviado ao Slack!");
+            } else {
+                System.out.println("Falha no Slack: HTTP " + response.statusCode());
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (IOException | IllegalArgumentException e) {
+            System.out.println("Falha ao enviar alerta ao Slack.");
         }
     }
 
