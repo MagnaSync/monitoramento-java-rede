@@ -52,11 +52,11 @@ public class Main {
         cadastrarParametrosRede(connection, equipamentoId);
 
 //        Cada medida de rede é um componente; os parâmetros são cadastrados se necessário
-        int componenteDownload = buscarComponente(connection, "Rede - Download");
-        int componenteUpload = buscarComponente(connection, "Rede - Upload");
-        int componenteLatencia = buscarComponente(connection, "Rede - Latência");
-        int componenteDownloadPercent = buscarComponente(connection, "Rede - Download (%)");
-        int componenteUploadPercent = buscarComponente(connection, "Rede - Upload (%)");
+        int componenteDownload = buscarComponente(connection, "rede - download");
+        int componenteUpload = buscarComponente(connection, "rede - upload");
+        int componenteLatencia = buscarComponente(connection, "rede - latencia");
+        int componenteDownloadPercent = buscarComponente(connection, "rede - download (%)");
+        int componenteUploadPercent = buscarComponente(connection, "rede - upload (%)");
 
 //        Largura de banda (capacidade do link em Mb/s) detectada localmente, sem alterar o banco
         Integer larguraBanda = larguraBandaMbps(placas);
