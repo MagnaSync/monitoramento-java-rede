@@ -210,12 +210,13 @@ public class Main {
     private static int esperarEquipamento(JdbcTemplate connection, List<NetworkIF> placas) throws InterruptedException {
         while (true) {
             for (NetworkIF placa : placas) {
-                if (MAC_ADDRESS == null || MAC_ADDRESS.isBlank()) {
+                String mac = placa.getMacaddr();
+                if (mac == null || mac.isBlank()) {
                     continue;
                 }
                 List<Integer> ids = connection.queryForList(
                         "SELECT id FROM equipamento WHERE mac_adress = ? LIMIT 1",
-                        Integer.class, MAC_ADDRESS.toUpperCase());
+                        Integer.class, mac.toUpperCase());
                 if (!ids.isEmpty()) {
                     return ids.get(0);
                 }
