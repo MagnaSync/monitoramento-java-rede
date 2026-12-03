@@ -30,6 +30,7 @@ import java.util.regex.Pattern;
 public class Main {
 
     private static final String SLACK_WEBHOOK_URL = System.getenv("SLACK_WEBHOOK_URL");
+    private static final String MAC_ADDRESS = System.getenv().getOrDefault("MAC_ADDRESS", "");
     private static final HttpClient SLACK_CLIENT = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5)).build();
 
@@ -209,13 +210,12 @@ public class Main {
     private static int esperarEquipamento(JdbcTemplate connection, List<NetworkIF> placas) throws InterruptedException {
         while (true) {
             for (NetworkIF placa : placas) {
-                String mac = placa.getMacaddr();
-                if (mac == null || mac.isBlank()) {
+                if (MAC_ADDRESS == null || MAC_ADDRESS.isBlank()) {
                     continue;
                 }
                 List<Integer> ids = connection.queryForList(
                         "SELECT id FROM equipamento WHERE mac_adress = ? LIMIT 1",
-                        Integer.class, mac.toUpperCase());
+                        Integer.class, MAC_ADDRESS.toUpperCase());
                 if (!ids.isEmpty()) {
                     return ids.get(0);
                 }
