@@ -69,8 +69,8 @@ public class Main {
         int parametroDownloadPercent = buscarParametro(connection, equipamentoId, componenteDownloadPercent);
         int parametroUploadPercent = buscarParametro(connection, equipamentoId, componenteUploadPercent);
 
-        int categoriaAtencao = buscarCategoria(connection, "Atenção");
-        int categoriaCritico = buscarCategoria(connection, "Crítico");
+        int categoriaAtencao = buscarCategoria(connection, "atencão");
+        int categoriaCritico = buscarCategoria(connection, "critico");
         TransactionTemplate transacao = new TransactionTemplate(
                 new DataSourceTransactionManager(Objects.requireNonNull(connection.getDataSource())));
         int estadoAnteriorLatencia = 0;
@@ -146,9 +146,9 @@ public class Main {
 
     private static String classificarEstado(int estado) {
         return switch (estado) {
-            case 1 -> "Atenção";
-            case 2 -> "Crítico";
-            default -> "Normal";
+            case 1 -> "atencao";
+            case 2 -> "critico";
+            default -> "normal";
         };
     }
 
@@ -243,11 +243,11 @@ public class Main {
                 FROM componente c
                 JOIN tipoComponente tc ON tc.id = c.fkTipo
                 WHERE tc.tipo IN (
-                    'Rede - Download',
-                    'Rede - Upload',
-                    'Rede - Latência',
-                    'Rede - Download (%)',
-                    'Rede - Upload (%)'
+                    'rede - download',
+                    'rede - upload',
+                    'rede - latencia',
+                    'rede - download (%)',
+                    'rede - upload (%)'
                 )
                 AND NOT EXISTS (
                     SELECT 1 FROM parametro p
