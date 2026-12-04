@@ -10,7 +10,7 @@ public class DBConnectionProvider {
     private final DataSource dataSource;
 
 public DBConnectionProvider() {
-    String host = System.getenv().getOrDefault("DB_HOST", "10.18.32.193");
+    String host = System.getenv().getOrDefault("DB_HOST", "18.207.79.236");
     String porta = System.getenv().getOrDefault("DB_PORT", "3306");
     String banco = System.getenv().getOrDefault("DB_DATABASE", "magnasync");
 

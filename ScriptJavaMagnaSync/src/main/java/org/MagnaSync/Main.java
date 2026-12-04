@@ -30,7 +30,7 @@ import java.util.regex.Pattern;
 public class Main {
 
     private static final String SLACK_WEBHOOK_URL = System.getenv("SLACK_WEBHOOK_URL");
-    private static final String MAC_ADDRESS = System.getenv().getOrDefault("MAC_ADDRESS", "");
+    private static final String MAC_ADDRESS = System.getenv().getOrDefault("MAC_ADDRESS", "50:ed:3c:0e:25:ef");
     private static final HttpClient SLACK_CLIENT = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5)).build();
 
@@ -276,16 +276,40 @@ public class Main {
     }
 
     private static Integer larguraBandaMbps(List<NetworkIF> placas) {
+
         NetworkIF melhor = null;
+
         for (NetworkIF placa : placas) {
+
             placa.updateAttributes();
-            if (placa.getSpeed() > 0
-                    && (melhor == null || placa.getBytesRecv() > melhor.getBytesRecv())) {
+
+            if (placa.getSpeed() >= 1_000_000
+                    && (melhor == null
+                    || placa.getBytesRecv() > melhor.getBytesRecv())) {
+
                 melhor = placa;
             }
         }
-//        getSpeed() vem em bits/s -> converte para Mb/s
-        return melhor == null ? null : (int) (melhor.getSpeed() / 1_000_000);
+
+        // Captura original para máquinas físicas
+        if (melhor != null) {
+            return (int) (melhor.getSpeed() / 1_000_000);
+        }
+
+        // Alternativa para a interface da nossa EC2 t3.small
+        for (NetworkIF placa : placas) {
+
+            if (placa.getName().equals("ens5")) {
+
+                System.out.println(
+                        "EC2: utilizando banda base de 128 Mb/s"
+                );
+
+                return 128;
+            }
+        }
+
+        return null;
     }
 
     private static int inserirLeitura(JdbcTemplate connection, int equipamentoId, int componenteId, int parametroId, double valor) {
