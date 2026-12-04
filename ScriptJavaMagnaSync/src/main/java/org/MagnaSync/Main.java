@@ -81,7 +81,7 @@ public class Main {
         long enviadoAntes = totalEnviado(placas);
 
         while (true) {
-            Thread.sleep(60000);
+            Thread.sleep(5000);
 
             long recebidoAgora = totalRecebido(placas);
             long enviadoAgora = totalEnviado(placas);
